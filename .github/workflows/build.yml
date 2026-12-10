@@ -60,14 +60,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: |
-            (while true; do adb emu geo fix -73.979 40.785 || true; sleep 3; done) &
-            GPS_PID=$!
-            trap 'kill "$GPS_PID" 2>/dev/null || true' EXIT
-            gradle --no-daemon :app:connectedDebugAndroidTest
-            mkdir -p screenshots
-            adb pull /sdcard/Android/data/com.blacknyc.radar/files/radar-home.png screenshots/ || true
-            adb pull /sdcard/Android/data/com.blacknyc.radar/files/radar-voice.png screenshots/ || true
+          script: bash scripts/emulator-test.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:

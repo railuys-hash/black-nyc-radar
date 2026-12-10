@@ -9,14 +9,15 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.Duration
 object TodayConditions {
+ data class Result(val text:String,val status:Map<String,String>)
  private fun read(url:String):String {
   val c=URL(url).openConnection()
-  c.connectTimeout=8000;c.readTimeout=8000
-  c.setRequestProperty("User-Agent","BlackNYCRadar/3.0 (https://github.com/railuys-hash/black-nyc-radar)")
+  c.connectTimeout=8000;c.readTimeout=8000;c.useCaches=false;c.setRequestProperty("Cache-Control","no-cache")
+  c.setRequestProperty("User-Agent","BlackNYCRadar/3.2 (https://github.com/railuys-hash/black-nyc-radar)")
   c.setRequestProperty("Accept","application/json")
   return c.getInputStream().bufferedReader().use{it.readText()}
  }
- suspend fun load(date:String):String=withContext(Dispatchers.IO){
+ suspend fun load(date:String):Result=withContext(Dispatchers.IO){
   val weather=async{
    try{
     val point=JSONObject(read("https://api.weather.gov/points/40.765,-73.975")).getJSONObject("properties").getString("forecastHourly")
@@ -50,6 +51,11 @@ object TodayConditions {
     else "NYC DOT traffic • slowest recent monitored roads:\n"+valid.sortedBy{it.getString("speed").toDouble()}.take(5).joinToString("\n"){it.optString("link_name")+" · "+it.optString("speed")+" mph · "+it.optString("data_as_of").take(16)}
    }catch(e:CancellationException){throw e}catch(_:Exception){"NYC DOT traffic feed unavailable"}
   }
-  weather.await()+"\n\n"+traffic.await()+"\n\n"+events.await()+"\n\nTraffic covers monitored roads only; conditions not included in historical score.\nFetched "+OffsetDateTime.now().toString().take(16)
+  val wx=weather.await();val tr=traffic.await();val ev=events.await()
+  Result(wx+"\n\n"+tr+"\n\n"+ev+"\n\nTraffic covers monitored roads only; conditions not included in historical score.\nChecked "+OffsetDateTime.now().toString().take(16),mapOf(
+   "Weather" to if(wx.startsWith("NWS forecast:"))"OK" else "Unavailable",
+   "Events" to if(ev.startsWith("NYC permitted events"))"OK" else "Unavailable",
+   "Traffic" to if(tr.startsWith("NYC DOT traffic •"))"OK" else if(tr.contains("no fresh valid"))"No fresh readings" else "Unavailable"
+  ))
  }
 }

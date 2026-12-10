@@ -5,7 +5,7 @@ on:
     paths-ignore: ['data/**']
   workflow_dispatch:
   schedule:
-    - cron: '17 11 * * 2'
+    - cron: '17 11 * * *'
 permissions:
   contents: write
 jobs:
@@ -91,7 +91,7 @@ jobs:
       - name: Publish tested APK
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "test-${{ github.run_id }}" Black-NYC-Radar.apk --repo "${{ github.repository }}" --prerelease --title "Black NYC Radar 3.1 test ${{ github.run_number }}" --notes "Best Now centers the map on the top ranked area and confirms the selection. Historical airport and long-trip metrics, seasonal comparison, taxi-zone heatmap, hourly outlook and public conditions. Automated checks passed; physical-device GPS, voice and AI still need verification."
+        run: gh release create "test-${{ github.run_id }}" Black-NYC-Radar.apk --repo "${{ github.repository }}" --prerelease --title "Black NYC Radar 3.2 test ${{ github.run_number }}" --notes "Refresh on foreground and every ten minutes, source-specific sync status and manual refresh. Daily TLC checks. Best Now centers the map on the top ranked area. Historical airport and long-trip metrics, seasonal comparison, taxi-zone heatmap, hourly outlook and public conditions. Automated checks passed; physical-device GPS, voice and AI still need verification."
   tlc:
     runs-on: ubuntu-latest
     timeout-minutes: 45

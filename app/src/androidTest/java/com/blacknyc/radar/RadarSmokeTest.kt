@@ -33,6 +33,7 @@ class RadarSmokeTest {
    assertNotNull(find(root){it is TextView&&it.text.toString().contains("RECOMMENDED POSITION")})
    assertNotNull(find(root){it is TextView&&it.text.toString()=="Hourly"})
    assertNotNull(find(root){it is TextView&&it.text.toString()=="Today"})
+   assertNotNull("Sync status must be visible",find(root){it is TextView&&it.text.toString().startsWith("Last successful sync:")})
    val map=find(root){it.contentDescription=="Interactive Manhattan street map"} as org.osmdroid.views.MapView
    assertTrue("TLC area heatmap must render",map.overlays.any{it is org.osmdroid.views.overlay.Polygon})
    assertTrue("Airport and long trip metrics must be bundled",i.targetContext.assets.open("radar.json").bufferedReader().use{org.json.JSONObject(it.readText()).has("airport")})

@@ -60,7 +60,32 @@ class MainActivity : Activity() {
  private var boundaries=JSONObject()
  private var conditions="Conditions not loaded"
  private var waitingSince=0L
- private var lastConditions=0L
+ private var lastSyncAttempt=0L
+ private var syncing=false
+ private lateinit var syncLabel:TextView
+ private val syncSources=listOf("TLC","Weather","Events","Traffic")
+ private val sourceStatus=mutableMapOf<String,String>()
+ private fun syncTime(ms:Long)=if(ms==0L)"Never" else java.time.format.DateTimeFormatter.ofPattern("MMM d, h:mm:ss a",Locale.US).format(Instant.ofEpochMilli(ms).atZone(ZoneId.of("America/New_York")))
+ private fun lastSuccess(key:String)=getSharedPreferences("sync",0).getLong(key,0L)
+ private fun markSuccess(key:String){getSharedPreferences("sync",0).edit().putLong(key,System.currentTimeMillis()).apply()}
+ private fun updateSyncLabel(){
+  val ok=syncSources.all{sourceStatus[it]=="OK"}
+  val state=if(syncing)"Syncing…" else if(ok)"All sources OK" else "Check sources"
+  syncLabel.text="Last successful sync: "+syncTime(lastSuccess("all"))+" ET · "+state
+  syncLabel.setTextColor(if(!syncing&&ok)green else muted)
+ }
+ private fun showSync(){
+  val detail=syncSources.joinToString("\n\n"){key->key+": "+(sourceStatus[key]?:"Not checked")+"\nLast success: "+syncTime(lastSuccess(key))+" ET"}
+  AlertDialog.Builder(this).setTitle("Data sync status").setMessage(detail+"\n\nTLC: historical published months, not live requests.").setPositiveButton("Refresh now"){_,_->scope.launch{syncAll()}}.setNegativeButton("Close",null).show()
+ }
+ private suspend fun syncAll(){
+  if(syncing)return
+  syncing=true;lastSyncAttempt=SystemClock.elapsedRealtime();syncSources.forEach{sourceStatus[it]="Checking…"};updateSyncLabel()
+  try{
+   coroutineScope{val history=async{refresh()};val publicData=async{loadConditions()};history.await();publicData.await()}
+   if(syncSources.all{sourceStatus[it]=="OK"})markSuccess("all")
+  }finally{syncing=false;updateSyncLabel()}
+ }
  private var spanish=false; private var active=false; private var tracking=false
  private var recenter=true; private var requested=false
  private var pinnedZone:String?=null
@@ -71,7 +96,7 @@ class MainActivity : Activity() {
  private lateinit var lm:LocationManager
  private lateinit var fused:FusedLocationProviderClient
  private val now get()=ZonedDateTime.now(ZoneId.of("America/New_York"))
- private val tick=object:Runnable{override fun run(){if(fix!=null&&System.currentTimeMillis()-fix!!.time>120000){fix=null;gpsLabel.text="GPS signal stale";render()};if(live&&(hour!=now.hour||day!=now.dayOfWeek.value)){setNow();render()} else updateTime(); if(active){if(SystemClock.elapsedRealtime()-lastConditions>600000L)scope.launch{loadConditions()};handler.postDelayed(this,30000)}}}
+ private val tick=object:Runnable{override fun run(){if(fix!=null&&System.currentTimeMillis()-fix!!.time>120000){fix=null;gpsLabel.text="GPS signal stale";render()};if(live&&(hour!=now.hour||day!=now.dayOfWeek.value)){setNow();render()} else updateTime(); if(active){if(SystemClock.elapsedRealtime()-lastSyncAttempt>=600000L)scope.launch{syncAll()};handler.postDelayed(this,30000)}}}
  private val locationCallback=object:LocationCallback(){override fun onLocationResult(result:LocationResult){result.lastLocation?.let{accept(it)}}}
  private val nativeListener=object:LocationListener{
   override fun onLocationChanged(location:Location){accept(location)}
@@ -95,7 +120,7 @@ class MainActivity : Activity() {
   super.onCreate(savedInstanceState);setNow();voice=RadarVoiceAssistant(this);lm=getSystemService(LOCATION_SERVICE) as LocationManager;fused=LocationServices.getFusedLocationProviderClient(this)
   spanish=getPreferences(0).getBoolean("spanish",false)
   val config=Configuration.getInstance()
-  config.load(this,getSharedPreferences("osm",0));config.userAgentValue="BlackNYCRadar/3.1 (https://github.com/railuys-hash/black-nyc-radar)"
+  config.load(this,getSharedPreferences("osm",0));config.userAgentValue="BlackNYCRadar/3.2 (https://github.com/railuys-hash/black-nyc-radar)"
   config.osmdroidBasePath=File(cacheDir,"osm");config.osmdroidTileCache=File(cacheDir,"osm/tiles")
   config.tileFileSystemCacheMaxBytes=160L*1024*1024;config.tileFileSystemCacheTrimBytes=120L*1024*1024
   config.tileDownloadThreads=2.toShort()
@@ -124,7 +149,8 @@ class MainActivity : Activity() {
   tools.weighted(action("Today",Color.WHITE,ink){showConditions()})
   controls.addBlock(tools,margin=4)
   briefLabel=text("Conditions: loading…",11f,muted);controls.addBlock(briefLabel,margin=3)
-  dataLabel=text("Loading historical trips…",11f,muted);controls.addBlock(dataLabel,margin=4);root.addBlock(controls)
+  dataLabel=text("Loading historical trips…",11f,muted);controls.addBlock(dataLabel,margin=4)
+  syncLabel=text("",11f,muted,true).apply{setOnClickListener{showSync()};isFocusable=true};controls.addBlock(syncLabel,margin=3);updateSyncLabel();root.addBlock(controls)
   val frame=FrameLayout(this)
   map=MapView(this).apply{
    setTileSource(XYTileSource("OSMStandard",0,19,256,".png",arrayOf("https://tile.openstreetmap.org/"),"© OpenStreetMap contributors"))
@@ -158,7 +184,7 @@ class MainActivity : Activity() {
   try{boundaries=JSONObject(assets.open("zones.json").bufferedReader().use{it.readText()})}catch(_:Exception){}
   try{data=JSONObject(assets.open("radar.json").bufferedReader().use{it.readText()})}catch(_:Exception){}
   try{val cached=JSONObject(getSharedPreferences("radar",0).getString("data","{}")?:"{}");if(cached.optInt("schema",1)>=data.optInt("schema",1)&&cached.optString("months")>=data.optString("months")&&cached.has("counts"))data=cached}catch(_:Exception){}
-  render();scope.launch{refresh()};scope.launch{loadConditions()}
+  render()
  }
  private lateinit var itPlatform:View
  private lateinit var itSide:View
@@ -173,10 +199,12 @@ class MainActivity : Activity() {
   }}.show()}
  private fun updateTime(){timeLabel.text=(if(live)"Now · " else DayOfWeek.of(day).name.take(3)+" · ")+String.format(Locale.US,"%02d:00",hour)}
  private suspend fun refresh(){
-  try{val json=withContext(Dispatchers.IO){val c=URL("https://raw.githubusercontent.com/railuys-hash/black-nyc-radar/main/data/radar.json").openConnection();c.connectTimeout=15000;c.readTimeout=15000;JSONObject(c.getInputStream().bufferedReader().use{it.readText()})}
+  try{val json=withContext(Dispatchers.IO){val c=URL("https://raw.githubusercontent.com/railuys-hash/black-nyc-radar/main/data/radar.json").openConnection();c.connectTimeout=15000;c.readTimeout=15000;c.useCaches=false;c.setRequestProperty("Cache-Control","no-cache");JSONObject(c.getInputStream().bufferedReader().use{it.readText()})}
    require(json.optJSONObject("counts")!=null&&json.optString("months").isNotBlank())
-   if(json.optInt("schema",1)>=data.optInt("schema",1)&&json.optString("months")>=data.optString("months")){data=json;getSharedPreferences("radar",0).edit().putString("data",data.toString()).apply()}
-  }catch(_:Exception){}
+   require(json.optInt("schema",1)>=data.optInt("schema",1)&&json.optString("months")>=data.optString("months"))
+   data=json;getSharedPreferences("radar",0).edit().putString("data",data.toString()).apply()
+   sourceStatus["TLC"]="OK";markSuccess("TLC")
+  }catch(e:CancellationException){throw e}catch(_:Exception){sourceStatus["TLC"]="Unavailable · using saved history"}
   render()
  }
  private fun metric(name:String,d:Int=day,h:Int=hour,season:Boolean=false):Map<Int,Double>{
@@ -205,7 +233,9 @@ class MainActivity : Activity() {
  }
  private val waitNotice=Runnable{if(active&&waitingSince>0){val a=rows.firstOrNull{it.zone!=selected?.zone};Toast.makeText(this,"15 min elapsed. Consider "+(a?.zone?.name?:"another nearby area"),Toast.LENGTH_LONG).show()}}
  private suspend fun loadConditions(){
-  lastConditions=SystemClock.elapsedRealtime();conditions=TodayConditions.load(now.toLocalDate().toString())
+  val result=TodayConditions.load(now.toLocalDate().toString())
+  conditions=result.text
+  result.status.forEach{(key,value)->sourceStatus[key]=value;if(value=="OK")markSuccess(key)}
   briefLabel.text=conditions.lineSequence().firstOrNull()?:"Conditions unavailable"
  }
  private fun showConditions(){
@@ -215,7 +245,7 @@ class MainActivity : Activity() {
   body.addBlock(action("NYC permitted events",bg,ink){open("https://data.cityofnewyork.us/d/tvpp-9vvx")},margin=5)
   body.addBlock(action("Weather forecast",bg,ink){open("https://www.weather.gov/okx/")},margin=5)
   val scroll=ScrollView(this);scroll.addView(body)
-  AlertDialog.Builder(this).setTitle("Today • public conditions").setView(scroll).setPositiveButton("Refresh"){_,_->scope.launch{loadConditions()}}.setNegativeButton("Close",null).show()
+  AlertDialog.Builder(this).setTitle("Today • public conditions").setView(scroll).setPositiveButton("Refresh"){_,_->scope.launch{syncAll()}}.setNegativeButton("Close",null).show()
  }
  private fun rankColor(rank:Int)=if(rank<=3)Color.rgb(184,43,50) else if(rank<=8)Color.rgb(174,109,12) else green
  private fun ring(a:JSONArray):List<GeoPoint> = (0 until a.length()).map{val p=a.getJSONArray(it);GeoPoint(p.getDouble(1),p.getDouble(0))}
@@ -315,7 +345,7 @@ class MainActivity : Activity() {
   handler.postDelayed({if(active&&fix==null)gpsLabel.text="No fix yet · move to open sky"},20000)
  }
  private fun stopLocation(){tracking=false;try{lm.removeUpdates(nativeListener)}catch(_:Exception){};try{fused.removeLocationUpdates(locationCallback)}catch(_:Exception){}}
- override fun onResume(){super.onResume();map.onResume();active=true;startLocation(!requested);handler.removeCallbacks(tick);handler.post(tick)}
+ override fun onResume(){super.onResume();map.onResume();active=true;startLocation(!requested);scope.launch{syncAll()};handler.removeCallbacks(tick);handler.post(tick)}
  override fun onPause(){active=false;stopLocation();handler.removeCallbacks(tick);map.onPause();super.onPause()}
  override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){super.onRequestPermissionsResult(requestCode,permissions,grantResults);if(requestCode==9){if(hasLocation())startLocation(false) else gpsLabel.text="Location denied · tap Locate me"}}
  private fun showAssistant(){

@@ -20,13 +20,12 @@ class RadarVoiceAssistant(context: Context) {
         ready = status == TextToSpeech.SUCCESS
     }
 
-    fun recognitionIntent(): Intent =
+    fun recognitionIntent(spanish: Boolean = false): Intent =
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-US")
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (spanish) "es-US" else "en-US")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Pregúntale a Black NYC Radar")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Ask Black NYC Radar")
         }
 
     fun transcript(result: Intent?): String? =
@@ -48,21 +47,19 @@ class RadarVoiceAssistant(context: Context) {
         }
     }
 
-    suspend fun answer(question: String, radarSummary: String): Reply {
-        val fallback = "Según los datos disponibles del radar: " + radarSummary.take(550)
+    suspend fun answer(question: String, radarSummary: String, fallback: String, spanish: Boolean = false): Reply {
         return try {
             val model = Generation.getClient()
             if (model.checkStatus() != FeatureStatus.AVAILABLE) return Reply(fallback, false)
             val prompt = """
-                Eres el copiloto Black NYC Radar para conductores de Black y Black SUV en Manhattan.
-                Responde en español claro, en un máximo de tres frases.
-                Usa solamente el resumen de radar adjunto. No inventes demanda en vivo,
-                precios, tiempos de llegada, eventos, tráfico ni viajes de categoría Black.
-                Distingue datos históricos de recomendaciones estimadas. Si faltan datos, dilo.
-                No sugieras interactuar con la pantalla mientras se conduce.
-                DATOS DEL RADAR:
+                You are Black NYC Radar, a driving strategy assistant for Black and Black SUV in Manhattan.
+                Answer in ${if (spanish) "Spanish" else "English"} in at most three short sentences.
+                Use only the radar summary. Do not invent live demand, fares, traffic, events or confirmed Black trips.
+                Explain uncertainty. Recommend legal stopping locations; do not claim a parking space is available.
+                Do not ask the driver to interact while driving.
+                RADAR DATA:
                 ${radarSummary.take(4000)}
-                PREGUNTA:
+                QUESTION:
                 ${question.take(500)}
             """.trimIndent()
             val response = model.generateContent(prompt).candidates.firstOrNull()?.text.orEmpty().trim()
@@ -74,9 +71,9 @@ class RadarVoiceAssistant(context: Context) {
         }
     }
 
-    fun speak(text: String): Boolean {
+    fun speak(text: String, spanish: Boolean = false): Boolean {
         if (!ready) return false
-        val language = tts.setLanguage(Locale.forLanguageTag("es-US"))
+        val language = tts.setLanguage(Locale.forLanguageTag(if (spanish) "es-US" else "en-US"))
         if (language < 0) return false
         return tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "radar-reply") == TextToSpeech.SUCCESS
     }

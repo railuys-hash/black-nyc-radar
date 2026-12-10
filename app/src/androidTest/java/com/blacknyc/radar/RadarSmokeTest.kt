@@ -41,6 +41,21 @@ class RadarSmokeTest {
   while(SystemClock.elapsedRealtime()<until&&!screenText().contains("GPS active"))SystemClock.sleep(1000)
   assertTrue("Emulated GPS did not reach the UI: "+screenText(),screenText().contains("GPS active"))
   fun capture(name:String){try{val shot=i.uiAutomation.takeScreenshot();File(i.targetContext.getExternalFilesDir(null),name).outputStream().use{shot.compress(Bitmap.CompressFormat.PNG,100,it)};shot.recycle()}catch(_:Exception){}}
+  i.runOnMainSync{
+   val root=a.window.decorView
+   val map=find(root){it.contentDescription=="Interactive Manhattan street map"} as org.osmdroid.views.MapView
+   map.controller.setZoom(12.0)
+   val button=find(root){it is TextView&&it.text.toString()=="Best now"}
+   assertNotNull("Best now button must exist",button)
+   assertTrue("Best now must handle a tap",button!!.performClick())
+   val best=find(root){it is TextView&&it.text.toString().startsWith("#1  ")} as? TextView
+   assertNotNull("Best now must select the top-ranked area",best)
+   val marker=map.overlays.filterIsInstance<org.osmdroid.views.overlay.Marker>().firstOrNull{it.title==best!!.text.toString().removePrefix("#1  ")}
+   assertNotNull("Recommended area must have a map marker",marker)
+   assertEquals("Best now must zoom to the recommended area",14.0,map.zoomLevelDouble,0.01)
+   assertEquals(marker!!.position.latitude,map.mapCenter.latitude,0.002)
+   assertEquals(marker.position.longitude,map.mapCenter.longitude,0.002)
+  }
   capture("radar-home.png")
   i.runOnMainSync{find(a.window.decorView){it is TextView&&it.text.toString().contains("Ask Radar")}!!.performClick()}
   i.waitForIdleSync()

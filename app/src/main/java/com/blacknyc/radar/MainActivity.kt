@@ -95,7 +95,7 @@ class MainActivity : Activity() {
   super.onCreate(savedInstanceState);setNow();voice=RadarVoiceAssistant(this);lm=getSystemService(LOCATION_SERVICE) as LocationManager;fused=LocationServices.getFusedLocationProviderClient(this)
   spanish=getPreferences(0).getBoolean("spanish",false)
   val config=Configuration.getInstance()
-  config.load(this,getSharedPreferences("osm",0));config.userAgentValue="BlackNYCRadar/3.0 (https://github.com/railuys-hash/black-nyc-radar)"
+  config.load(this,getSharedPreferences("osm",0));config.userAgentValue="BlackNYCRadar/3.1 (https://github.com/railuys-hash/black-nyc-radar)"
   config.osmdroidBasePath=File(cacheDir,"osm");config.osmdroidTileCache=File(cacheDir,"osm/tiles")
   config.tileFileSystemCacheMaxBytes=160L*1024*1024;config.tileFileSystemCacheTrimBytes=120L*1024*1024
   config.tileDownloadThreads=2.toShort()
@@ -150,7 +150,7 @@ class MainActivity : Activity() {
   panel.addBlock(links,margin=8)
   val wait=panel.horizontal()
   wait.weighted(action("Wait timer",bg,ink){showWait()})
-  wait.weighted(action("Best now",bg,ink){pinnedZone=null;setNow();render()})
+  wait.weighted(action("Best now",bg,ink){showBestNow()})
   panel.addBlock(wait,margin=4)
   panel.addBlock(text("Historical trips + premium-location estimate. Not live Black demand.",11f,muted),margin=6)
   root.addBlock(panel)
@@ -257,6 +257,25 @@ class MainActivity : Activity() {
   rows.asReversed().forEach{r->val rank=rows.indexOf(r)+1;val m=Marker(map);m.position=GeoPoint(r.zone.lat,r.zone.lon);m.setAnchor(Marker.ANCHOR_CENTER,Marker.ANCHOR_CENTER);m.icon=markerIcon(rank);m.title=r.zone.name;m.setOnMarkerClickListener{_,_->pinnedZone=r.zone.name;select(r);true};map.overlays.add(m)}
   fix?.let{val m=Marker(map);m.position=GeoPoint(it.latitude,it.longitude);m.setAnchor(Marker.ANCHOR_CENTER,Marker.ANCHOR_CENTER);m.icon=markerIcon(0,true);m.title="Your location";map.overlays.add(m)}
   map.invalidate();(rows.firstOrNull{it.zone.name==pinnedZone}?:rows.firstOrNull())?.let{select(it)}
+ }
+ private fun showBestNow(){
+  pinnedZone=null
+  setNow()
+  recenter=false
+  render()
+  val best=rows.firstOrNull()
+  if(best==null){
+   selected=null
+   bestTitle.text="No recommendation available"
+   bestDetail.text="Try a different filter or refresh later."
+   Toast.makeText(this,"No matching area",Toast.LENGTH_SHORT).show()
+   return
+  }
+  map.controller.stopAnimation(false)
+  map.controller.setZoom(14.0)
+  map.controller.setCenter(GeoPoint(best.zone.lat,best.zone.lon))
+  map.invalidate()
+  Toast.makeText(this,"Best now: "+best.zone.name,Toast.LENGTH_SHORT).show()
  }
  private fun select(r:Ranked){selected=r;val rank=rows.indexOf(r)+1;bestTitle.text="#$rank  "+r.zone.name
   val v=r.trips?.let{String.format(Locale.US,"%.0f historical pickups/hr",it)}?:"No historical count"

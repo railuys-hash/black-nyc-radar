@@ -6,13 +6,20 @@ import android.content.*
 import android.content.pm.PackageManager
 import android.graphics.*
 import android.graphics.drawable.*
-import android.location.*
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.net.Uri
 import android.os.*
 import android.provider.Settings
 import android.view.*
 import android.widget.*
-import com.google.android.gms.location.*
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import org.osmdroid.config.Configuration
@@ -47,6 +54,7 @@ class MainActivity : Activity() {
  private var live=true; private var west=false; private var provider="all"
  private var spanish=false; private var active=false; private var tracking=false
  private var recenter=true; private var requested=false
+ private var pinnedZone:String?=null
  private var busy=false
  private var assistantDialog:AlertDialog?=null
  private var answerView:TextView?=null; private var questionView:EditText?=null
@@ -165,9 +173,9 @@ class MainActivity : Activity() {
   rows=RadarEngine.rank(counts(),hour,day>=6,fix?.latitude,fix?.longitude,west)
   dataLabel.text=if(counts().isEmpty())"No TLC history • heuristic only" else "TLC historical · "+data.optString("months").replace(","," / ")
   updateTime();map.overlays.clear()
-  rows.asReversed().forEach{r->val rank=rows.indexOf(r)+1;val m=Marker(map);m.position=GeoPoint(r.zone.lat,r.zone.lon);m.setAnchor(Marker.ANCHOR_CENTER,Marker.ANCHOR_CENTER);m.icon=markerIcon(rank);m.title=r.zone.name;m.setOnMarkerClickListener{_,_->select(r);true};map.overlays.add(m)}
+  rows.asReversed().forEach{r->val rank=rows.indexOf(r)+1;val m=Marker(map);m.position=GeoPoint(r.zone.lat,r.zone.lon);m.setAnchor(Marker.ANCHOR_CENTER,Marker.ANCHOR_CENTER);m.icon=markerIcon(rank);m.title=r.zone.name;m.setOnMarkerClickListener{_,_->pinnedZone=r.zone.name;select(r);true};map.overlays.add(m)}
   fix?.let{val m=Marker(map);m.position=GeoPoint(it.latitude,it.longitude);m.setAnchor(Marker.ANCHOR_CENTER,Marker.ANCHOR_CENTER);m.icon=markerIcon(0,true);m.title="Your location";map.overlays.add(m)}
-  map.invalidate();rows.firstOrNull()?.let{select(it)}
+  map.invalidate();(rows.firstOrNull{it.zone.name==pinnedZone}?:rows.firstOrNull())?.let{select(it)}
  }
  private fun select(r:Ranked){selected=r;val rank=rows.indexOf(r)+1;bestTitle.text="#$rank  "+r.zone.name
   val v=r.trips?.let{String.format(Locale.US,"%.0f historical pickups/hr",it)}?:"No historical count"
@@ -176,12 +184,12 @@ class MainActivity : Activity() {
  }
  private fun showZones(){val body=LinearLayout(this).apply{orientation=1;setPadding(dp(12),dp(8),dp(12),dp(8))};val scroll=ScrollView(this);scroll.addView(body)
   val dialog=AlertDialog.Builder(this).setTitle("Compare Manhattan areas").setView(scroll).setNegativeButton("Close",null).create()
-  rows.forEachIndexed{i,r->val v=r.trips?.let{String.format(Locale.US,"%.0f pickups/hr",it)}?:"No historical count";val dist=r.km?.let{String.format(Locale.US," • %.1f mi",it/1.609344)}?:"";body.addBlock(action("${i+1}. ${r.zone.name}\n$v$dist",bg,ink){select(r);map.controller.setZoom(14.0);map.controller.animateTo(GeoPoint(r.zone.lat,r.zone.lon));dialog.dismiss()},margin=5)};dialog.show()
+  rows.forEachIndexed{i,r->val v=r.trips?.let{String.format(Locale.US,"%.0f pickups/hr",it)}?:"No historical count";val dist=r.km?.let{String.format(Locale.US," • %.1f mi",it/1.609344)}?:"";body.addBlock(action("${i+1}. ${r.zone.name}\n$v$dist",bg,ink){pinnedZone=r.zone.name;select(r);map.controller.setZoom(14.0);map.controller.animateTo(GeoPoint(r.zone.lat,r.zone.lon));dialog.dismiss()},margin=5)};dialog.show()
  }
  private fun hasLocation()=checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED||checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED
  private fun center(l:Location){map.controller.setZoom(15.0);map.controller.animateTo(GeoPoint(l.latitude,l.longitude));recenter=false}
  private fun accept(l:Location){if(!active)return;if(System.currentTimeMillis()-l.time>120000)return
-  val old=fix;if(old!=null&&l.time<old.time-10000)return
+  val old=fix;if(old!=null&&(l.time<old.time-10000||(l.time-old.time<15000&&l.accuracy>old.accuracy*2)))return
   fix=l;gpsLabel.text="GPS active · ±"+l.accuracy.toInt()+" m";render();if(recenter)center(l)
  }
  @Suppress("MissingPermission")
@@ -196,7 +204,7 @@ class MainActivity : Activity() {
    gpsLabel.text="Location is turned off"
    if(prompt)startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS));return
   }
-  if(tracking)return;tracking=true;gpsLabel.text="Locating…"
+  if(tracking)return;tracking=true;gpsLabel.text=if(fix==null)"Locating…" else "GPS active · ±"+fix!!.accuracy.toInt()+" m"
   try{
    lm.getProviders(true).forEach{p->if(p==LocationManager.GPS_PROVIDER||p==LocationManager.NETWORK_PROVIDER){try{lm.getLastKnownLocation(p)?.let{accept(it)};lm.requestLocationUpdates(p,3500L,10f,nativeListener,mainLooper)}catch(_:Exception){}}}
   }catch(_:Exception){}

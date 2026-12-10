@@ -36,12 +36,6 @@ jobs:
           name: Black-NYC-Radar
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 7
-      - name: Name APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk Black-NYC-Radar.apk
-      - name: Publish test APK
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "test-${{ github.run_id }}" Black-NYC-Radar.apk --prerelease --title "Black NYC Radar test ${{ github.run_number }}" --notes "Version 2.0; English UI, street map, location tracking and voice copilot. Test build; device verification pending."
   emulator:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
@@ -66,7 +60,35 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: gradle --no-daemon :app:connectedDebugAndroidTest
+          script: |
+            (while true; do adb emu geo fix -73.979 40.785 || true; sleep 3; done) &
+            GPS_PID=$!
+            trap 'kill "$GPS_PID" 2>/dev/null || true' EXIT
+            gradle --no-daemon :app:connectedDebugAndroidTest
+            mkdir -p screenshots
+            adb pull /sdcard/Android/data/com.blacknyc.radar/files/radar-home.png screenshots/ || true
+            adb pull /sdcard/Android/data/com.blacknyc.radar/files/radar-voice.png screenshots/ || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Android-device-test
+          path: |
+            screenshots/
+            app/build/reports/androidTests/connected/
+          if-no-files-found: ignore
+  publish:
+    needs: [android, emulator, tlc]
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Black-NYC-Radar
+      - run: mv app-debug.apk Black-NYC-Radar.apk
+      - name: Publish tested APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "test-${{ github.run_id }}" Black-NYC-Radar.apk --repo "${{ github.repository }}" --prerelease --title "Black NYC Radar 2.0 test ${{ github.run_number }}" --notes "English UI, street map, emulator smoke test and simulated GPS passed. Physical phone speech, GPS and Gemini Nano still require verification."
   tlc:
     runs-on: ubuntu-latest
     timeout-minutes: 45

@@ -27,6 +27,8 @@ import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Polygon
+import org.json.JSONArray
 import java.io.File
 import java.net.URL
 import java.time.*
@@ -55,8 +57,10 @@ class MainActivity : Activity() {
  private var strategy=Strategy.PREMIUM
  private lateinit var strategyLabel:TextView
  private lateinit var briefLabel:TextView
+ private var boundaries=JSONObject()
  private var conditions="Conditions not loaded"
  private var waitingSince=0L
+ private var lastConditions=0L
  private var spanish=false; private var active=false; private var tracking=false
  private var recenter=true; private var requested=false
  private var pinnedZone:String?=null
@@ -67,7 +71,7 @@ class MainActivity : Activity() {
  private lateinit var lm:LocationManager
  private lateinit var fused:FusedLocationProviderClient
  private val now get()=ZonedDateTime.now(ZoneId.of("America/New_York"))
- private val tick=object:Runnable{override fun run(){if(live&&(hour!=now.hour||day!=now.dayOfWeek.value)){setNow();render()} else updateTime(); if(active)handler.postDelayed(this,30000)}}
+ private val tick=object:Runnable{override fun run(){if(fix!=null&&System.currentTimeMillis()-fix!!.time>120000){fix=null;gpsLabel.text="GPS signal stale";render()};if(live&&(hour!=now.hour||day!=now.dayOfWeek.value)){setNow();render()} else updateTime(); if(active){if(SystemClock.elapsedRealtime()-lastConditions>600000L)scope.launch{loadConditions()};handler.postDelayed(this,30000)}}}
  private val locationCallback=object:LocationCallback(){override fun onLocationResult(result:LocationResult){result.lastLocation?.let{accept(it)}}}
  private val nativeListener=object:LocationListener{
   override fun onLocationChanged(location:Location){accept(location)}
@@ -151,6 +155,7 @@ class MainActivity : Activity() {
   panel.addBlock(text("Historical trips + premium-location estimate. Not live Black demand.",11f,muted),margin=6)
   root.addBlock(panel)
   results=LinearLayout(this)
+  try{boundaries=JSONObject(assets.open("zones.json").bufferedReader().use{it.readText()})}catch(_:Exception){}
   try{data=JSONObject(assets.open("radar.json").bufferedReader().use{it.readText()})}catch(_:Exception){}
   try{val cached=JSONObject(getSharedPreferences("radar",0).getString("data","{}")?:"{}");if(cached.optInt("schema",1)>=data.optInt("schema",1)&&cached.optString("months")>=data.optString("months")&&cached.has("counts"))data=cached}catch(_:Exception){}
   render();scope.launch{refresh()};scope.launch{loadConditions()}
@@ -200,7 +205,7 @@ class MainActivity : Activity() {
  }
  private val waitNotice=Runnable{if(active&&waitingSince>0){val a=rows.firstOrNull{it.zone!=selected?.zone};Toast.makeText(this,"15 min elapsed. Consider "+(a?.zone?.name?:"another nearby area"),Toast.LENGTH_LONG).show()}}
  private suspend fun loadConditions(){
-  conditions=TodayConditions.load(now.toLocalDate().toString())
+  lastConditions=SystemClock.elapsedRealtime();conditions=TodayConditions.load(now.toLocalDate().toString())
   briefLabel.text=conditions.lineSequence().firstOrNull()?:"Conditions unavailable"
  }
  private fun showConditions(){
@@ -212,10 +217,34 @@ class MainActivity : Activity() {
   val scroll=ScrollView(this);scroll.addView(body)
   AlertDialog.Builder(this).setTitle("Today • public conditions").setView(scroll).setPositiveButton("Refresh"){_,_->scope.launch{loadConditions()}}.setNegativeButton("Close",null).show()
  }
+ private fun rankColor(rank:Int)=if(rank<=3)Color.rgb(184,43,50) else if(rank<=8)Color.rgb(174,109,12) else green
+ private fun ring(a:JSONArray):List<GeoPoint> = (0 until a.length()).map{val p=a.getJSONArray(it);GeoPoint(p.getDouble(1),p.getDouble(0))}
+ private fun drawBoundaries(){
+  rows.forEachIndexed{i,r->
+   val color=rankColor(i+1)
+   r.zone.ids.forEach{id->
+    val polys=boundaries.optJSONArray(id.toString())?:return@forEach
+    for(j in 0 until polys.length()){
+     val rings=polys.getJSONArray(j)
+     if(rings.length()==0)continue
+     try{
+      val poly=Polygon()
+      poly.setPoints(ring(rings.getJSONArray(0)))
+      if(rings.length()>1)poly.setHoles((1 until rings.length()).map{ring(rings.getJSONArray(it))})
+      poly.fillPaint.color=Color.argb(75,Color.red(color),Color.green(color),Color.blue(color))
+      poly.outlinePaint.color=Color.argb(165,Color.red(color),Color.green(color),Color.blue(color))
+      poly.outlinePaint.strokeWidth=dp(1).toFloat()
+      poly.setOnClickListener{_,_,_->pinnedZone=r.zone.name;select(r);true}
+      map.overlays.add(poly)
+     }catch(_:Exception){}
+    }
+   }
+  }
+ }
  private fun markerIcon(rank:Int,location:Boolean=false):BitmapDrawable{
   val n=dp(if(location)30 else 32);val b=Bitmap.createBitmap(n,n,Bitmap.Config.ARGB_8888);val c=Canvas(b);val p=Paint(3)
   p.color=Color.WHITE;c.drawCircle(n/2f,n/2f,n/2f-dp(1),p)
-  p.color=if(location)Color.rgb(32,111,230) else if(rank<=3)Color.rgb(184,43,50) else if(rank<=8)Color.rgb(174,109,12) else green
+  p.color=if(location)Color.rgb(32,111,230) else rankColor(rank)
   c.drawCircle(n/2f,n/2f,n/2f-dp(3),p)
   if(location){p.color=Color.WHITE;c.drawCircle(n/2f,n/2f,dp(4).toFloat(),p)}else{p.color=Color.WHITE;p.textAlign=Paint.Align.CENTER;p.typeface=Typeface.DEFAULT_BOLD;p.textSize=dp(12).toFloat();c.drawText(rank.toString(),n/2f,n/2f-(p.ascent()+p.descent())/2f,p)}
   return BitmapDrawable(resources,b)
@@ -224,7 +253,7 @@ class MainActivity : Activity() {
   if(!::map.isInitialized)return
   rows=rankings()
   dataLabel.text=if(counts().isEmpty())"No TLC history • heuristic only" else "TLC historical · "+data.optString("months").replace(","," / ")+(if(data.has("seasonal_month"))" • seasonal "+data.optString("seasonal_month") else " • no seasonal history")
-  updateTime();map.overlays.clear()
+  updateTime();map.overlays.clear();drawBoundaries()
   rows.asReversed().forEach{r->val rank=rows.indexOf(r)+1;val m=Marker(map);m.position=GeoPoint(r.zone.lat,r.zone.lon);m.setAnchor(Marker.ANCHOR_CENTER,Marker.ANCHOR_CENTER);m.icon=markerIcon(rank);m.title=r.zone.name;m.setOnMarkerClickListener{_,_->pinnedZone=r.zone.name;select(r);true};map.overlays.add(m)}
   fix?.let{val m=Marker(map);m.position=GeoPoint(it.latitude,it.longitude);m.setAnchor(Marker.ANCHOR_CENTER,Marker.ANCHOR_CENTER);m.icon=markerIcon(0,true);m.title="Your location";map.overlays.add(m)}
   map.invalidate();(rows.firstOrNull{it.zone.name==pinnedZone}?:rows.firstOrNull())?.let{select(it)}

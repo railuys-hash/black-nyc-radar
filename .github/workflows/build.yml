@@ -91,7 +91,7 @@ jobs:
       - name: Publish tested APK
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "test-${{ github.run_id }}" Black-NYC-Radar.apk --repo "${{ github.repository }}" --prerelease --title "Black NYC Radar 3.0 test ${{ github.run_number }}" --notes "Historical airport and long-trip metrics, seasonal comparison, hourly outlook and public conditions. Automated checks passed; physical-device GPS, voice and AI still need verification."
+        run: gh release create "test-${{ github.run_id }}" Black-NYC-Radar.apk --repo "${{ github.repository }}" --prerelease --title "Black NYC Radar 3.0 test ${{ github.run_number }}" --notes "Historical airport and long-trip metrics, seasonal comparison, taxi-zone heatmap, hourly outlook and public conditions. Automated checks passed; physical-device GPS, voice and AI still need verification."
   tlc:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -103,11 +103,14 @@ jobs:
       - run: pip install duckdb==1.3.2
       - run: python -m unittest discover -s scripts
       - run: python scripts/update.py
+      - run: python scripts/zones.py
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'schedule'
         with:
           name: radar-data
-          path: data/radar.json
+          path: |
+            data/radar.json
+            data/zones.json
       - run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

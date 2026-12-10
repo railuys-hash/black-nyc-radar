@@ -5,6 +5,9 @@ import org.json.JSONArray
 import java.net.URL
 import java.net.URLEncoder
 import java.time.OffsetDateTime
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.Duration
 object TodayConditions {
  private fun read(url:String):String {
   val c=URL(url).openConnection()
@@ -32,6 +35,21 @@ object TodayConditions {
     "NYC permitted events (up to 15; permit times may include setup):\n"+if(rows.isBlank())"No matching permits returned." else rows
    }catch(e:CancellationException){throw e}catch(_:Exception){"NYC event feed unavailable"}
   }
-  weather.await()+"\n\n"+events.await()+"\n\nTraffic: open 511NY for current conditions. Not included in historical ranking.\nFetched "+OffsetDateTime.now().toString().take(16)
+  val traffic=async{
+   try{
+    val now=LocalDateTime.now(ZoneId.of("America/New_York"))
+    val filter="borough='Manhattan' AND data_as_of >= '"+now.minusMinutes(30).toString()+"'"
+    val u="https://data.cityofnewyork.us/resource/i4gi-tjb9.json?\$select=link_name,link_id,speed,data_as_of,status&\$limit=500&\$order=data_as_of%20DESC&\$where="+URLEncoder.encode(filter,"UTF-8")
+    val a=JSONArray(read(u))
+    val valid=(0 until a.length()).map{a.getJSONObject(it)}.filter{r->
+     val speed=r.optString("speed").toDoubleOrNull()
+     val age=Duration.between(LocalDateTime.parse(r.getString("data_as_of")),now).toMinutes()
+     speed!=null&&speed>0&&speed<=100&&age in 0..30
+    }.distinctBy{it.optString("link_id")}
+    if(valid.isEmpty())"NYC DOT traffic: no fresh valid sensor readings (last 30 min)"
+    else "NYC DOT traffic • slowest recent monitored roads:\n"+valid.sortedBy{it.getString("speed").toDouble()}.take(5).joinToString("\n"){it.optString("link_name")+" · "+it.optString("speed")+" mph · "+it.optString("data_as_of").take(16)}
+   }catch(e:CancellationException){throw e}catch(_:Exception){"NYC DOT traffic feed unavailable"}
+  }
+  weather.await()+"\n\n"+traffic.await()+"\n\n"+events.await()+"\n\nTraffic covers monitored roads only; conditions not included in historical score.\nFetched "+OffsetDateTime.now().toString().take(16)
  }
 }

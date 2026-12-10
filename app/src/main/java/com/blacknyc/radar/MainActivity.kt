@@ -52,6 +52,11 @@ class MainActivity : Activity() {
  private var fix:Location?=null
  private var hour=0; private var day=1
  private var live=true; private var west=false; private var provider="all"
+ private var strategy=Strategy.PREMIUM
+ private lateinit var strategyLabel:TextView
+ private lateinit var briefLabel:TextView
+ private var conditions="Conditions not loaded"
+ private var waitingSince=0L
  private var spanish=false; private var active=false; private var tracking=false
  private var recenter=true; private var requested=false
  private var pinnedZone:String?=null
@@ -86,7 +91,7 @@ class MainActivity : Activity() {
   super.onCreate(savedInstanceState);setNow();voice=RadarVoiceAssistant(this);lm=getSystemService(LOCATION_SERVICE) as LocationManager;fused=LocationServices.getFusedLocationProviderClient(this)
   spanish=getPreferences(0).getBoolean("spanish",false)
   val config=Configuration.getInstance()
-  config.load(this,getSharedPreferences("osm",0));config.userAgentValue="BlackNYCRadar/2.0 (https://github.com/railuys-hash/black-nyc-radar)"
+  config.load(this,getSharedPreferences("osm",0));config.userAgentValue="BlackNYCRadar/3.0 (https://github.com/railuys-hash/black-nyc-radar)"
   config.osmdroidBasePath=File(cacheDir,"osm");config.osmdroidTileCache=File(cacheDir,"osm/tiles")
   config.tileFileSystemCacheMaxBytes=160L*1024*1024;config.tileFileSystemCacheTrimBytes=120L*1024*1024
   config.tileDownloadThreads=2.toShort()
@@ -109,6 +114,12 @@ class MainActivity : Activity() {
   itPlatform=platform;filters.weighted(platform,1f)
   val side=action("All areas",Color.WHITE,ink){west=!west;(itSide as TextView).text=if(west)"West Side" else "All areas";render()};itSide=side;filters.weighted(side)
   controls.addBlock(filters)
+  val tools=controls.horizontal()
+  strategyLabel=action("Premium",navy){showStrategy()};tools.weighted(strategyLabel)
+  tools.weighted(action("Hourly",Color.WHITE,ink){showHourly()})
+  tools.weighted(action("Today",Color.WHITE,ink){showConditions()})
+  controls.addBlock(tools,margin=4)
+  briefLabel=text("Conditions: loading…",11f,muted);controls.addBlock(briefLabel,margin=3)
   dataLabel=text("Loading historical trips…",11f,muted);controls.addBlock(dataLabel,margin=4);root.addBlock(controls)
   val frame=FrameLayout(this)
   map=MapView(this).apply{
@@ -122,7 +133,7 @@ class MainActivity : Activity() {
   frame.addView(overview,FrameLayout.LayoutParams(-2,dp(48),Gravity.TOP or Gravity.END).apply{setMargins(dp(8),dp(8),dp(8),dp(8))})
   val credits=text("© OpenStreetMap contributors",10f,ink).apply{setPadding(dp(5),dp(2),dp(5),dp(2));setBackgroundColor(0xEEFFFFFF.toInt());setOnClickListener{open("https://www.openstreetmap.org/copyright")}}
   frame.addView(credits,FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.END))
-  val legend=text("  ● Top 3     ● Other areas  ",11f,ink,true).apply{background=shape(Color.WHITE,5);setPadding(dp(4),dp(4),dp(4),dp(4))}
+  val legend=text("  RED: top · AMBER: mid · GREEN: lower  ",10f,ink,true).apply{background=shape(Color.WHITE,5);setPadding(dp(4),dp(4),dp(4),dp(4))}
   frame.addView(legend,FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.START).apply{setMargins(dp(5),0,0,dp(5))})
   root.addView(frame,LinearLayout.LayoutParams(-1,0,1f))
   val panel=LinearLayout(this).apply{orientation=1;setPadding(dp(14),dp(10),dp(14),dp(12));background=shape(Color.WHITE,18)}
@@ -133,12 +144,16 @@ class MainActivity : Activity() {
   navButton=action("Directions",green){selected?.let{navigate(it.zone)}};links.weighted(navButton)
   links.weighted(action("Compare zones",bg,ink){showZones()})
   panel.addBlock(links,margin=8)
+  val wait=panel.horizontal()
+  wait.weighted(action("Wait timer",bg,ink){showWait()})
+  wait.weighted(action("Best now",bg,ink){pinnedZone=null;setNow();render()})
+  panel.addBlock(wait,margin=4)
   panel.addBlock(text("Historical trips + premium-location estimate. Not live Black demand.",11f,muted),margin=6)
   root.addBlock(panel)
   results=LinearLayout(this)
   try{data=JSONObject(assets.open("radar.json").bufferedReader().use{it.readText()})}catch(_:Exception){}
-  try{val cached=JSONObject(getSharedPreferences("radar",0).getString("data","{}")?:"{}");if(cached.optString("months")>=data.optString("months")&&cached.has("counts"))data=cached}catch(_:Exception){}
-  render();scope.launch{refresh()}
+  try{val cached=JSONObject(getSharedPreferences("radar",0).getString("data","{}")?:"{}");if(cached.optInt("schema",1)>=data.optInt("schema",1)&&cached.optString("months")>=data.optString("months")&&cached.has("counts"))data=cached}catch(_:Exception){}
+  render();scope.launch{refresh()};scope.launch{loadConditions()}
  }
  private lateinit var itPlatform:View
  private lateinit var itSide:View
@@ -155,23 +170,60 @@ class MainActivity : Activity() {
  private suspend fun refresh(){
   try{val json=withContext(Dispatchers.IO){val c=URL("https://raw.githubusercontent.com/railuys-hash/black-nyc-radar/main/data/radar.json").openConnection();c.connectTimeout=15000;c.readTimeout=15000;JSONObject(c.getInputStream().bufferedReader().use{it.readText()})}
    require(json.optJSONObject("counts")!=null&&json.optString("months").isNotBlank())
-   if(json.optString("months")>=data.optString("months")){data=json;getSharedPreferences("radar",0).edit().putString("data",data.toString()).apply()}
+   if(json.optInt("schema",1)>=data.optInt("schema",1)&&json.optString("months")>=data.optString("months")){data=json;getSharedPreferences("radar",0).edit().putString("data",data.toString()).apply()}
   }catch(_:Exception){}
   render()
  }
- private fun counts():Map<Int,Double>{val obj=data.optJSONObject("counts")?.optJSONObject(provider)?.optJSONObject("$day-$hour")?:return emptyMap();return obj.keys().asSequence().mapNotNull{k->k.toIntOrNull()?.let{it to obj.optDouble(k,0.0)}}.toMap()}
+ private fun metric(name:String,d:Int=day,h:Int=hour,season:Boolean=false):Map<Int,Double>{
+  val source=if(season)data.optJSONObject("seasonal") else data
+  val obj=source?.optJSONObject(name)?.optJSONObject(provider)?.optJSONObject("$d-$h")?:return emptyMap()
+  return obj.keys().asSequence().mapNotNull{k->k.toIntOrNull()?.let{it to obj.optDouble(k,0.0)}}.toMap()
+ }
+ private fun counts()=metric("counts")
+ private fun rankings(d:Int=day,h:Int=hour)=RadarEngine.rank(metric("counts",d,h),h,d>=6,fix?.latitude,fix?.longitude,west,metric("airport",d,h),metric("long",d,h),metric("counts",d,h,true),strategy)
+ private fun showStrategy(){
+  val labels=arrayOf("Premium","Airport trips","Long trips (10+ mi)","Trip volume")
+  AlertDialog.Builder(this).setTitle("Ranking focus").setItems(labels){_,i->strategy=Strategy.values()[i];strategyLabel.text=labels[i];pinnedZone=null;render()}.show()
+ }
+ private fun showHourly(){
+  val list=LinearLayout(this).apply{orientation=1;setPadding(dp(16),dp(10),dp(16),dp(10))}
+  for(h in 0..23){val top=rankings(day,h).firstOrNull()?:continue
+   list.addBlock(action(String.format(Locale.US,"%02d:00  •  %s",h,top.zone.name),bg,ink){hour=h;live=false;pinnedZone=null;render();hourDialog?.dismiss()},margin=4)}
+  val scroll=ScrollView(this);scroll.addView(list)
+  hourDialog=AlertDialog.Builder(this).setTitle("Hourly outlook • "+DayOfWeek.of(day)).setView(scroll).setNegativeButton("Close",null).create();hourDialog?.show()
+ }
+ private var hourDialog:AlertDialog?=null
+ private fun showWait(){
+  if(waitingSince==0L){waitingSince=SystemClock.elapsedRealtime();handler.postDelayed(waitNotice,900000L);Toast.makeText(this,"15-minute wait timer started (app must stay open)",Toast.LENGTH_LONG).show()}
+  else {val mins=(SystemClock.elapsedRealtime()-waitingSince)/60000
+   AlertDialog.Builder(this).setTitle("Wait timer").setMessage("Waiting for "+mins+" min. Top alternative: "+(rows.firstOrNull{it.zone!=selected?.zone}?.zone?.name?:"Unavailable")+". No live driver supply data.").setPositiveButton("Reset"){_,_->waitingSince=0;handler.removeCallbacks(waitNotice)}.setNegativeButton("Keep running",null).show()}
+ }
+ private val waitNotice=Runnable{if(active&&waitingSince>0){val a=rows.firstOrNull{it.zone!=selected?.zone};Toast.makeText(this,"15 min elapsed. Consider "+(a?.zone?.name?:"another nearby area"),Toast.LENGTH_LONG).show()}}
+ private suspend fun loadConditions(){
+  conditions=TodayConditions.load(now.toLocalDate().toString())
+  briefLabel.text=conditions.lineSequence().firstOrNull()?:"Conditions unavailable"
+ }
+ private fun showConditions(){
+  val body=LinearLayout(this).apply{orientation=1;setPadding(dp(18),dp(10),dp(18),dp(10))}
+  body.addBlock(text(conditions,14f))
+  body.addBlock(action("NYC traffic map",bg,ink){open("https://511ny.org/")},margin=8)
+  body.addBlock(action("NYC permitted events",bg,ink){open("https://data.cityofnewyork.us/d/tvpp-9vvx")},margin=5)
+  body.addBlock(action("Weather forecast",bg,ink){open("https://www.weather.gov/okx/")},margin=5)
+  val scroll=ScrollView(this);scroll.addView(body)
+  AlertDialog.Builder(this).setTitle("Today • public conditions").setView(scroll).setPositiveButton("Refresh"){_,_->scope.launch{loadConditions()}}.setNegativeButton("Close",null).show()
+ }
  private fun markerIcon(rank:Int,location:Boolean=false):BitmapDrawable{
   val n=dp(if(location)30 else 32);val b=Bitmap.createBitmap(n,n,Bitmap.Config.ARGB_8888);val c=Canvas(b);val p=Paint(3)
   p.color=Color.WHITE;c.drawCircle(n/2f,n/2f,n/2f-dp(1),p)
-  p.color=if(location)Color.rgb(32,111,230) else if(rank<=3)green else navy
+  p.color=if(location)Color.rgb(32,111,230) else if(rank<=3)Color.rgb(184,43,50) else if(rank<=8)Color.rgb(174,109,12) else green
   c.drawCircle(n/2f,n/2f,n/2f-dp(3),p)
   if(location){p.color=Color.WHITE;c.drawCircle(n/2f,n/2f,dp(4).toFloat(),p)}else{p.color=Color.WHITE;p.textAlign=Paint.Align.CENTER;p.typeface=Typeface.DEFAULT_BOLD;p.textSize=dp(12).toFloat();c.drawText(rank.toString(),n/2f,n/2f-(p.ascent()+p.descent())/2f,p)}
   return BitmapDrawable(resources,b)
  }
  private fun render(){
   if(!::map.isInitialized)return
-  rows=RadarEngine.rank(counts(),hour,day>=6,fix?.latitude,fix?.longitude,west)
-  dataLabel.text=if(counts().isEmpty())"No TLC history • heuristic only" else "TLC historical · "+data.optString("months").replace(","," / ")
+  rows=rankings()
+  dataLabel.text=if(counts().isEmpty())"No TLC history • heuristic only" else "TLC historical · "+data.optString("months").replace(","," / ")+(if(data.has("seasonal_month"))" • seasonal "+data.optString("seasonal_month") else " • no seasonal history")
   updateTime();map.overlays.clear()
   rows.asReversed().forEach{r->val rank=rows.indexOf(r)+1;val m=Marker(map);m.position=GeoPoint(r.zone.lat,r.zone.lon);m.setAnchor(Marker.ANCHOR_CENTER,Marker.ANCHOR_CENTER);m.icon=markerIcon(rank);m.title=r.zone.name;m.setOnMarkerClickListener{_,_->pinnedZone=r.zone.name;select(r);true};map.overlays.add(m)}
   fix?.let{val m=Marker(map);m.position=GeoPoint(it.latitude,it.longitude);m.setAnchor(Marker.ANCHOR_CENTER,Marker.ANCHOR_CENTER);m.icon=markerIcon(0,true);m.title="Your location";map.overlays.add(m)}
@@ -180,7 +232,7 @@ class MainActivity : Activity() {
  private fun select(r:Ranked){selected=r;val rank=rows.indexOf(r)+1;bestTitle.text="#$rank  "+r.zone.name
   val v=r.trips?.let{String.format(Locale.US,"%.0f historical pickups/hr",it)}?:"No historical count"
   val d=r.km?.let{String.format(Locale.US," · %.1f mi away (straight line)",it/1.609344)}?:""
-  bestDetail.text=r.zone.point+"\n"+v+d
+  bestDetail.text=r.zone.point+"\n"+v+d+"\n"+(r.airport?.let{String.format(Locale.US,"%.1f airport/hr",it)}?:"Airport data unavailable")+" · "+(r.longTrips?.let{String.format(Locale.US,"%.1f long/hr",it)}?:"Long data unavailable")
  }
  private fun showZones(){val body=LinearLayout(this).apply{orientation=1;setPadding(dp(12),dp(8),dp(12),dp(8))};val scroll=ScrollView(this);scroll.addView(body)
   val dialog=AlertDialog.Builder(this).setTitle("Compare Manhattan areas").setView(scroll).setNegativeButton("Close",null).create()
@@ -234,7 +286,7 @@ class MainActivity : Activity() {
  private lateinit var voiceLang:View
  override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){super.onActivityResult(requestCode,resultCode,data);if(requestCode==7&&resultCode==RESULT_OK){voice.transcript(data)?.let{if(assistantDialog?.isShowing!=true)showAssistant();questionView?.setText(it);ask(it)}}}
  private fun ask(q:String){if(q.isBlank()||busy)return;busy=true;answerView?.text="Checking radar…"
-  val summary="New York day $day, hour $hour:00, source $provider. "+dataLabel.text+"; "+gpsLabel.text+". "+rows.take(10).joinToString("; "){r->r.zone.name+" at "+r.zone.point+(r.trips?.let{", %.0f historical pickups/hour".format(Locale.US,it)}?:"")+(r.km?.let{", %.1f miles away".format(Locale.US,it/1.609344)}?:"")}
+  val summary="New York day $day, hour $hour:00, source $provider, strategy $strategy. "+conditions+"; "+dataLabel.text+"; "+gpsLabel.text+". "+rows.take(10).joinToString("; "){r->r.zone.name+" at "+r.zone.point+(r.trips?.let{", %.0f historical pickups/hour".format(Locale.US,it)}?:"")+(r.airport?.let{", %.1f historical airport trips/hr".format(Locale.US,it)}?:"")+(r.longTrips?.let{", %.1f historical long trips/hr".format(Locale.US,it)}?:"")+(r.km?.let{", %.1f miles away".format(Locale.US,it/1.609344)}?:"")}
   val fallback=CopilotRules.reply(q,rows,spanish,fix!=null)
   scope.launch{try{val a=voice.answer(q,summary,fallback,spanish);answerView?.text=a.text+(if(a.usedLocalAi)"\n\nOn-device AI" else "\n\nRadar guidance (basic mode)");if(!voice.speak(a.text,spanish))answerView?.append("\nAudio unavailable; check Android text-to-speech settings.")}finally{busy=false}}
  }

@@ -10,11 +10,16 @@ permissions:
   contents: write
 jobs:
   android:
+    needs: tlc
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: radar-data
+          path: data
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -37,11 +42,16 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 7
   emulator:
+    needs: tlc
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: radar-data
+          path: data
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -81,7 +91,7 @@ jobs:
       - name: Publish tested APK
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "test-${{ github.run_id }}" Black-NYC-Radar.apk --repo "${{ github.repository }}" --prerelease --title "Black NYC Radar 2.0 test ${{ github.run_number }}" --notes "English UI, street map, emulator smoke test and simulated GPS passed. Physical phone speech, GPS and Gemini Nano still require verification."
+        run: gh release create "test-${{ github.run_id }}" Black-NYC-Radar.apk --repo "${{ github.repository }}" --prerelease --title "Black NYC Radar 3.0 test ${{ github.run_number }}" --notes "Historical airport and long-trip metrics, seasonal comparison, hourly outlook and public conditions. Automated checks passed; physical-device GPS, voice and AI still need verification."
   tlc:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -93,10 +103,15 @@ jobs:
       - run: pip install duckdb==1.3.2
       - run: python -m unittest discover -s scripts
       - run: python scripts/update.py
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'schedule'
+        with:
+          name: radar-data
+          path: data/radar.json
       - run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/radar.json
+          git add data/
           if ! git diff --cached --quiet; then
             git commit -m "Refresh TLC historical aggregates"
             git pull --rebase origin main

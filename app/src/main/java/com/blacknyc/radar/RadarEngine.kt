@@ -1,7 +1,8 @@
 package com.blacknyc.radar
 import kotlin.math.*
 data class Zone(val name:String,val lat:Double,val lon:Double,val ids:List<Int>,val premium:Int,val west:Boolean,val point:String)
-data class Ranked(val zone:Zone,val trips:Double?,val score:Double,val km:Double?)
+data class Ranked(val zone:Zone,val trips:Double?,val score:Double,val km:Double?,val airport:Double?=null,val longTrips:Double?=null,val seasonal:Double?=null)
+enum class Strategy { PREMIUM, AIRPORT, LONG, VOLUME }
 object RadarEngine {
  val zones = listOf(
  Zone("Inwood / Washington Heights",40.855,-73.934,listOf(127,128,153,243,244,120),2,true,"Broadway & W 181st St"),
@@ -32,17 +33,29 @@ object RadarEngine {
   val t=sin(p/2).pow(2)+cos(Math.toRadians(a))*cos(Math.toRadians(c))*sin(q/2).pow(2)
   return 6371*2*asin(sqrt(t.coerceIn(0.0,1.0)))
  }
- fun rank(counts:Map<Int,Double>,hour:Int,weekend:Boolean,lat:Double?,lon:Double?,westOnly:Boolean=false):List<Ranked>{
+ fun rank(counts:Map<Int,Double>,hour:Int,weekend:Boolean,lat:Double?,lon:Double?,westOnly:Boolean=false,airport:Map<Int,Double> = emptyMap(),longTrips:Map<Int,Double> = emptyMap(),seasonal:Map<Int,Double> = emptyMap(),strategy:Strategy=Strategy.PREMIUM):List<Ranked>{
   val eligible=zones.filter{!westOnly||it.west}
   val volumes=eligible.associateWith{z->if(z.ids.all{counts.containsKey(it)}) z.ids.sumOf{counts[it]?:0.0} else null}
+  fun sum(z:Zone,m:Map<Int,Double>):Double?=if(m.isEmpty())null else z.ids.sumOf{m[it]?:0.0}
   val max=volumes.values.filterNotNull().maxOrNull()?.coerceAtLeast(1.0)?:1.0
+  val maxA=eligible.mapNotNull{sum(it,airport)}.maxOrNull()?.coerceAtLeast(1.0)?:1.0
+  val maxL=eligible.mapNotNull{sum(it,longTrips)}.maxOrNull()?.coerceAtLeast(1.0)?:1.0
+  val maxS=eligible.mapNotNull{sum(it,seasonal)}.maxOrNull()?.coerceAtLeast(1.0)?:1.0
   return eligible.map{z->
    val v=volumes[z]; val distance=if(lat!=null&&lon!=null)km(lat,lon,z.lat,z.lon) else null
    val residential=z.name.startsWith("Upper")||z.name.startsWith("Tribeca")
    val business=z.name.contains("Midtown")||z.name.contains("Financial")||z.name.contains("Hudson Yards")
    val time=if(hour in 5..9&&residential)8 else if(!weekend&&hour in 15..19&&business)8 else if(hour>=20&&z.name.contains("Village"))6 else 0
-   val score=z.premium*12.0+time+(if(v!=null)30*v/max else 0.0)-(distance?.times(4)?.coerceAtMost(30.0)?:0.0)
-   Ranked(z,v,score,distance)
+   val a=sum(z,airport);val l=sum(z,longTrips);val s=sum(z,seasonal)
+   val volume=(v?:0.0)/max;val ar=(a?:0.0)/maxA;val lr=(l?:0.0)/maxL;val sr=s?.div(maxS)?:volume
+   val trend=0.75*volume+0.25*sr
+   val score=when(strategy){
+    Strategy.PREMIUM->z.premium*8.0+time+25*trend+18*ar+17*lr-(distance?.times(4)?.coerceAtMost(28.0)?:0.0)
+    Strategy.AIRPORT->if(a==null)z.premium*8.0+time+25*trend else 85*ar+z.premium*3.0
+    Strategy.LONG->if(l==null)z.premium*8.0+time+25*trend else 85*lr+z.premium*3.0
+    Strategy.VOLUME->100*volume
+   }-(if(strategy==Strategy.PREMIUM||strategy==Strategy.VOLUME)0.0 else distance?.times(3)?.coerceAtMost(20.0)?:0.0)
+   Ranked(z,v,score,distance,a,l,s)
   }.sortedByDescending{it.score}
  }
 }
